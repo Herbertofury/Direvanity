@@ -1,5 +1,11 @@
 # Direvanity development contract
 
+## Reviewed portfolio pillars
+
+Use Athena’s [Portfolio Pillars](https://github.com/Herbertofury/Athena/blob/main/guidance/PORTFOLIO_PILLARS.md) to route the current task. The [common invariants](https://github.com/Herbertofury/Athena/blob/main/guidance/PRODUCT_INVARIANTS.md), all five independent experience checks (Usability, Usefulness, Interactability, Helpfulness, Instant Access), and relevant domain rules apply; keep this repo’s existing policies and pinned snapshots. Read only affected standards at task start and verify the real affected path at closeout, not on every command.
+
+**Local proof:** Game/Rust engine: keep strong combat/progression and variation, preserve saves and prove game-loop performance and optional modules.
+
 Read README.md and docs/VISION.md, then the code for the affected subsystem.
 The canonical source repository is https://github.com/Herbertofury/Dreadmarch.
 
