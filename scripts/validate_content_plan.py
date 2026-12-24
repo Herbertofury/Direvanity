@@ -11,8 +11,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def positive_finite(value: object) -> bool:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
+
+
+def identity(value: object) -> bool:
+    return isinstance(value, str) and bool(value) and value == value.strip()
+
+
 def validate(plan: dict) -> dict:
-    if plan.get("schema_version") != 1 or plan.get("kind") != "production_plan":
+    if (type(plan.get("schema_version")) is not int or plan.get("schema_version") != 1
+            or plan.get("kind") != "production_plan"):
         raise ValueError("Expected the versioned production-plan schema")
     if plan.get("status") != "planned_not_shipped":
         raise ValueError("Production estimates must stay explicitly separate from shipped content")
@@ -33,12 +47,13 @@ def validate(plan: dict) -> dict:
              ("endgame_disciplines", "estimated_first_mastery_hours", "endgame_first_mastery_min_hours"))
     for group, budget_key, target_key in specs:
         floor = targets[target_key]
-        if (not isinstance(floor, (int, float)) or isinstance(floor, bool)
-                or not math.isfinite(floor) or floor < 100):
+        if not positive_finite(floor) or floor < 100:
             raise ValueError(f"Invalid accepted 100+ hour planning floor: {target_key}")
         items = plan[group]
         if not items:
             raise ValueError(f"Empty content group: {group}")
+        if not all(identity(item["id"]) for item in items):
+            raise ValueError(f"Invalid content identity in {group}")
         ids = {item["id"] for item in items}
         if len(ids) != len(items) or ids & all_ids:
             raise ValueError(f"Duplicate identity in {group}")
@@ -53,21 +68,27 @@ def validate(plan: dict) -> dict:
                     raise ValueError(f"Missing authored {field}: {item['id']}")
             budget = item[budget_key]
             values = (budget["low"], budget["high"])
-            if not all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                       and math.isfinite(v) and v > 0 for v in values):
+            if not all(positive_finite(v) for v in values):
                 raise ValueError(f"Invalid active-play estimate: {item['id']}")
             if values[0] > values[1]:
                 raise ValueError(f"Reversed active-play estimate: {item['id']}")
             low += values[0]
             high += values[1]
+            if not math.isfinite(low) or not math.isfinite(high):
+                raise ValueError(f"Nonfinite total active-play estimate: {group}")
             requires = item.get("requires", [])
-            if len(set(requires)) != len(requires) or not set(requires) <= ids:
+            if (not isinstance(requires, list) or not all(identity(v) for v in requires)
+                    or len(set(requires)) != len(requires) or not set(requires) <= ids):
                 raise ValueError(f"Invalid prerequisite: {item['id']}")
             dependencies[item["id"]] = requires
             if group == "acts":
                 if not item.get("central_choice") or not item.get("signature_boss_design"):
                     raise ValueError("Each act needs a decision and a distinct boss design")
+                if not isinstance(item["regions"], list) or not item["regions"]:
+                    raise ValueError(f"Each act needs authored regions: {item['id']}")
                 for region in item["regions"]:
+                    if not identity(region["id"]):
+                        raise ValueError(f"Invalid region identity: {item['id']}")
                     if region["id"] in all_ids:
                         raise ValueError(f"Duplicate region: {region['id']}")
                     all_ids.add(region["id"])
@@ -93,7 +114,8 @@ def validate(plan: dict) -> dict:
             raise ValueError(f"{group} planning floor misses the accepted 100+ hour goal")
         result[group] = {"count": len(items), "estimated_hours_low": low,
                          "estimated_hours_high": high, "measured_hours": None}
-    if [a["number"] for a in plan["acts"]] != list(range(1, len(plan["acts"]) + 1)):
+    if (not all(type(a["number"]) is int for a in plan["acts"])
+            or [a["number"] for a in plan["acts"]] != list(range(1, len(plan["acts"]) + 1))):
         raise ValueError("Acts must be uniquely numbered in order")
     result["region_groups"] = sum(len(a["regions"]) for a in plan["acts"])
     result["side_factions"] = len({a["faction"] for a in plan["side_arcs"]})
