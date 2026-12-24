@@ -2,6 +2,23 @@
 
 25 November 2026 (America/Denver) · [canonical repository](https://github.com/Herbertofury/Dreadmarch) · [play the deployed campaign](https://herbertofury.github.io/Dreadmarch/)
 
+## Browser save-index integrity candidate — 24 December 2026
+
+A corrupt or inaccessible local character index previously either stopped the campaign's engine-ready
+initialization or, for invalid JSON, silently became an empty array: the next save replaced the
+index while older character payloads still existed. The candidate against main
+`e9d76c8eff99b5cc90d3da12052868f2b75bfda4` keeps initialization available, exposes readable
+existing slots and legacy saves where possible, and refuses local writes before changing a payload
+when the index cannot be read intact. It points players toward the existing portable save export.
+No simulation, save payload schema, storage keys, native client or art changes.
+
+Exact browser storage functions passed nine focused Node cases (seven baseline failures, two
+preserved normal paths); the original invalid-JSON case also reproduced the index overwrite.
+The existing packaged JS + Rust WASM control suite now covers malformed/partial/duplicate indexes,
+legacy continue, denied reads, and byte retention. Hosted engine/game and native checks,
+plus separate mounted-browser and deployment evidence, remain the next acceptance gates;
+this candidate is not a claim of an updated public release.
+
 ## Published source and playable site
 
 [PR #4](https://github.com/Herbertofury/Dreadmarch/pull/4) is merged. The implementation was verified at
