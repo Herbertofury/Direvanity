@@ -120,6 +120,73 @@ def main():
                 finally:
                     ctx.close()
 
+                # Real keyboard Escape must dismiss the inventory from its
+                # search/select controls, not only ordinary modal buttons.
+                ctx, page = context()
+                try:
+                    start(page, "Fixture Keyboard")
+                    opener = page.locator("#inventory")
+                    modal = page.locator("#modal")
+                    expect(page.locator("#pause")).to_have_text("Pause")
+                    opener.focus()
+                    opener.press("Enter")
+                    expect(modal).to_be_visible()
+                    search = page.locator("#inventory-search")
+                    search.fill("fixture")
+                    expect(search).to_be_focused()
+                    # Synthetic browser event, not a physical IME test.
+                    # Composing Escape belongs to the editor/IME, not the dialog.
+                    result = search.evaluate("""el => {
+                        const event = new KeyboardEvent('keydown', {
+                            key:'Escape', isComposing:true, bubbles:true, cancelable:true
+                        });
+                        el.dispatchEvent(event);
+                        return [event.isComposing, event.defaultPrevented];
+                    }""")
+                    assert result == [True, False], result
+                    expect(modal).to_be_visible()
+                    expect(search).to_be_focused()
+                    expect(search).to_have_value("fixture")
+                    result = search.evaluate("""el => {
+                        const event = new KeyboardEvent('keydown', {
+                            key:'Escape', bubbles:true, cancelable:true
+                        });
+                        Object.defineProperty(event, 'keyCode', {value:229});
+                        el.dispatchEvent(event);
+                        return [event.keyCode, event.defaultPrevented];
+                    }""")
+                    assert result == [229, False], result
+                    expect(modal).to_be_visible()
+                    expect(search).to_have_value("fixture")
+                    search.press("Escape")
+                    expect(modal).to_be_hidden()
+                    expect(opener).to_be_focused()
+                    expect(page.locator("#pause")).to_have_text("Pause")
+
+                    pause(page)
+                    opener.focus()
+                    opener.press("Enter")
+                    expect(modal).to_be_visible()
+                    sort = page.locator("#inventory-sort")
+                    sort.focus()
+                    expect(sort).to_be_focused()
+                    sort.press("Escape")
+                    expect(modal).to_be_hidden()
+                    expect(opener).to_be_focused()
+                    expect(page.locator("#pause")).to_have_text("Resume")
+
+                    opener.press("Enter")
+                    expect(modal).to_be_visible()
+                    close = page.locator("#close-modal")
+                    expect(close).to_be_focused()
+                    close.press("Escape")
+                    expect(modal).to_be_hidden()
+                    expect(opener).to_be_focused()
+                    expect(page.locator("#pause")).to_have_text("Resume")
+                    cases.append("inventory keyboard Escape from search/select/button and composing guards")
+                finally:
+                    ctx.close()
+
                 def malformed(label, index, usable, *, legacy=False, denied=False):
                     ctx, page = context()
                     try:
