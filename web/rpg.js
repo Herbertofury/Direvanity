@@ -3,6 +3,8 @@
 const $=id=>document.getElementById(id), canvas=$('world'), ctx=canvas.getContext('2d'), portrait=$('portrait'), pc=portrait.getContext('2d');
 const decode=new TextDecoder(),encode=new TextEncoder();let api,state,locations=[],journal=[],worldAtlas=[],metadataStamp='',catalogue,chosen='paladin',playing=false,paused=false,selectedSkill='',modalType='',pausedBeforeModal=false,last=performance.now(),acc=0,uiStamp='',dialogueStamp='',dialogueUntil=0,noticeTimer,zoom=1,view={x:0,y:0},terrainKey='',terrainCanvas,terrainOffset={x:0,y:0},activeSlot='',modalFocus=null,hudTick=-1,hudPaused=null,slotStamp='',nearbyStamp='',mapStamp='',motionReduced=false,geometryStamp='',mapRevision=0,progressStamp='';
 const skillButtons=new Map(),localMapCache=new Map();
+// A file read may finish after a newer selection or campaign action.
+let importGeneration=0;
 const skillIcons={damage:'ϟ',strike:'⚔',area:'✹',cone:'⋀',heal:'✚',ward:'⛨',summon:'☽',dash:'➶',projectile:'➶',chain:'ϟ',drain:'♦',slow:'❄',poison:'♧',nova:'✴',buff:'✧'};
 const icons={warrior:'⚔',barbarian:'♜',paladin:'✦',crusader:'⛨',amazon:'➶',rogue:'⌁',assassin:'✧',demon_hunter:'⋈',monk:'☯',sorcerer:'ϟ',wizard:'✴',necromancer:'♧',witch_doctor:'☽',druid:'❧',spiritborn:'☼',blood_knight:'♦',tempest:'≈',warlock:'⛧',bard:'♫'};
 const regionNames={hearthmere:'Hearthmere',hollow_moor:'The Hollow Moor',forgotten_sanctum:'The Forgotten Sanctum',ember_coast:'The Ember Coast',glasswood:'The Glasswood',drowned_archive:'The Drowned Archive',expedition:'The Shattered March'};
@@ -110,7 +112,7 @@ function humanoid(g,x,y,size,look,enemy=false){
 }
 function drawPortrait(){const w=portrait.width,h=portrait.height;pc.clearRect(0,0,w,h);const glow=pc.createRadialGradient(w/2,h*.58,10,w/2,h*.58,220);glow.addColorStop(0,'#c3a66b20');glow.addColorStop(1,'#0000');pc.fillStyle=glow;pc.fillRect(0,0,w,h);pc.strokeStyle='#93805a55';for(let i=0;i<3;i++){pc.beginPath();pc.ellipse(w/2,h*.87,110+i*19,26+i*4,0,0,Math.PI*2);pc.stroke();}humanoid(pc,w/2,h*.84,5.5,appearance());pc.fillStyle='#c6b07866';pc.font='50px Georgia';pc.textAlign='center';pc.fillText(icons[chosen]||'✧',w/2,100);}
 function reveal(){resetModal();playing=true;paused=false;last=performance.now();acc=0;selectedSkill=learnedActives()[0]?.id||'';applyTheme();slotStamp='';nearbyStamp='';mapStamp='';hudTick=-1;$('creator').classList.add('hidden');for(const id of ['hud','quest-panel','actionbar','map-panel'])$(id).classList.remove('hidden');uiStamp='';terrainKey='';drawUI();notice('Your journey begins. Speak with Archivist Maelin.');}
-function start(){input(appearance());if(api.new_campaign(20261125)){const msg=output(api.output_len());$('creator-status').textContent=msg;notice(msg);return;}activeSlot=newSlot();refresh();reveal();save(true);}
+function start(){++importGeneration;input(appearance());if(api.new_campaign(20261125)){const msg=output(api.output_len());$('creator-status').textContent=msg;notice(msg);return;}activeSlot=newSlot();refresh();reveal();save(true);}
 function newSlot(){return globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);}
 // Never treat unreadable storage as an empty character roster: a later save
 // could then replace the only index pointing to the player's previous slots.
@@ -138,9 +140,18 @@ function listSaves(){
 }
 function save(silent=false){try{if(!state?.campaign)return false;if(!activeSlot)activeSlot=newSlot();const index=savedIndex().filter(e=>e.id!==activeSlot);const exact=output(api.save_game());index.push({id:activeSlot,name:state.campaign.character.name,class_name:profile().name,level:state.campaign.level,updated:new Date().toISOString()});localStorage.setItem('dreadmarch-character:'+activeSlot,exact);localStorage.setItem('dreadmarch-characters-v1',JSON.stringify(index));listSaves();if(!silent)notice('Character, inventory and world state saved.');return true;}catch(e){notice('Save failed: '+e.message+'; export a portable save to keep your progress.');return false;}}
 function restore(raw,slot){const preview=JSON.parse(raw);if(!preview.campaign){notice('Choose a campaign character save.');return false;}input(raw);if(api.load_game()){notice(output(api.output_len()));return false;}activeSlot=slot||newSlot();refresh();chosen=state.campaign.character.class_id;reveal();notice('Saved character and world restored.');return true;}
-function load(){try{const slot=playing?activeSlot:$('saved-characters').value;const raw=slot?localStorage.getItem('dreadmarch-character:'+slot):localStorage.getItem('dreadmarch-campaign-v1');if(!raw){notice('There is no saved campaign yet.');return;}if(restore(raw,slot)&&!slot)save(true);}catch(e){notice('Load failed: '+e.message);}}
-async function importSave(file){try{if(!file)return;const raw=await file.text();if(restore(raw,''))save(true);}catch(e){notice('Import failed: '+e.message);}$('import-file').value='';}
-function returnToCreator(){if(state?.status==='playing'&&!save(true))return;resetModal();playing=false;paused=true;$('creator').classList.remove('hidden');for(const id of ['hud','quest-panel','actionbar','dialogue','map-panel','pause-indicator'])$(id).classList.add('hidden');state=null;listSaves();choose(chosen);}
+function load(){++importGeneration;try{const slot=playing?activeSlot:$('saved-characters').value;const raw=slot?localStorage.getItem('dreadmarch-character:'+slot):localStorage.getItem('dreadmarch-campaign-v1');if(!raw){notice('There is no saved campaign yet.');return;}if(restore(raw,slot)&&!slot)save(true);}catch(e){notice('Load failed: '+e.message);}}
+async function importSave(file){
+  if(!file)return;
+  const generation=++importGeneration;
+  $('import-file').value='';
+  try{
+    const raw=await file.text();
+    if(generation!==importGeneration)return;
+    if(restore(raw,''))save(true);
+  }catch(e){if(generation===importGeneration)notice('Import failed: '+e.message);}
+}
+function returnToCreator(){++importGeneration;if(state?.status==='playing'&&!save(true))return;resetModal();playing=false;paused=true;$('creator').classList.remove('hidden');for(const id of ['hud','quest-panel','actionbar','dialogue','map-panel','pause-indicator'])$(id).classList.add('hidden');state=null;listSaves();choose(chosen);}
 function hero(){return state?.units.find(u=>u.kind==='commander'&&u.team==='player');}
 function project(p){return{x:(p.x-p.z)*.025,y:(p.x+p.z)*.0125};}
 function screen(p){const r=project(p);return{x:r.x*zoom+view.x,y:r.y*zoom+view.y};}
