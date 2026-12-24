@@ -112,9 +112,31 @@ function drawPortrait(){const w=portrait.width,h=portrait.height;pc.clearRect(0,
 function reveal(){resetModal();playing=true;paused=false;last=performance.now();acc=0;selectedSkill=learnedActives()[0]?.id||'';applyTheme();slotStamp='';nearbyStamp='';mapStamp='';hudTick=-1;$('creator').classList.add('hidden');for(const id of ['hud','quest-panel','actionbar','map-panel'])$(id).classList.remove('hidden');uiStamp='';terrainKey='';drawUI();notice('Your journey begins. Speak with Archivist Maelin.');}
 function start(){input(appearance());if(api.new_campaign(20261125)){const msg=output(api.output_len());$('creator-status').textContent=msg;notice(msg);return;}activeSlot=newSlot();refresh();reveal();save(true);}
 function newSlot(){return globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);}
-function savedIndex(){try{return JSON.parse(localStorage.getItem('dreadmarch-characters-v1')||'[]');}catch{return[];}}
-function listSaves(){const select=$('saved-characters'),previous=select.value;select.replaceChildren();for(const entry of savedIndex().sort((a,b)=>b.updated.localeCompare(a.updated))){const o=document.createElement('option');o.value=entry.id;o.textContent=entry.name+' · '+entry.class_name+' · Lv '+entry.level;select.append(o);}if(previous&&savedIndex().some(e=>e.id===previous))select.value=previous;else if(activeSlot)select.value=activeSlot;$('continue').disabled=!select.options.length&&!localStorage.getItem('dreadmarch-campaign-v1');}
-function save(silent=false){try{if(!state?.campaign)return false;const exact=output(api.save_game());if(!activeSlot)activeSlot=newSlot();localStorage.setItem('dreadmarch-character:'+activeSlot,exact);const index=savedIndex().filter(e=>e.id!==activeSlot);index.push({id:activeSlot,name:state.campaign.character.name,class_name:profile().name,level:state.campaign.level,updated:new Date().toISOString()});localStorage.setItem('dreadmarch-characters-v1',JSON.stringify(index));listSaves();if(!silent)notice('Character, inventory and world state saved.');return true;}catch(e){notice('Save failed: '+e.message);return false;}}
+// Never treat unreadable storage as an empty character roster: a later save
+// could then replace the only index pointing to the player's previous slots.
+function readSavedIndex(){
+  const raw=localStorage.getItem('dreadmarch-characters-v1');
+  let index;try{index=JSON.parse(raw??'[]');}catch{throw new Error('Character save index contains invalid JSON');}
+  if(!Array.isArray(index))throw new Error('Character save index is not a list');
+  const seen=new Set();
+  const entries=index.filter(e=>{
+    if(!e||typeof e.id!=='string'||!e.id||typeof e.name!=='string'||typeof e.class_name!=='string'||!Number.isInteger(e.level)||e.level<1||typeof e.updated!=='string'||seen.has(e.id))return false;
+    seen.add(e.id);return true;
+  });
+  return {entries,complete:entries.length===index.length};
+}
+function savedIndex(){const index=readSavedIndex();if(!index.complete)throw new Error('Character save index has invalid entries');return index.entries;}
+function listSaves(){
+  const select=$('saved-characters'),previous=select.value;let index=[],legacy=false,failure='';
+  try{const result=readSavedIndex();index=result.entries;if(!result.complete)failure='Character save index has invalid entries';}catch(e){failure=e.message;}
+  try{legacy=Boolean(localStorage.getItem('dreadmarch-campaign-v1'));}catch(e){failure||=e.message;}
+  select.replaceChildren();
+  for(const entry of index.sort((a,b)=>b.updated.localeCompare(a.updated))){const o=document.createElement('option');o.value=entry.id;o.textContent=entry.name+' · '+entry.class_name+' · Lv '+entry.level;select.append(o);}
+  if(previous&&index.some(e=>e.id===previous))select.value=previous;else if(activeSlot)select.value=activeSlot;
+  $('continue').disabled=!select.options.length&&!legacy;
+  if(failure)$('creator-status').textContent='Local save access needs attention: '+failure+'. Existing data was not changed. Start or import a character and export a portable save.';
+}
+function save(silent=false){try{if(!state?.campaign)return false;if(!activeSlot)activeSlot=newSlot();const index=savedIndex().filter(e=>e.id!==activeSlot);const exact=output(api.save_game());index.push({id:activeSlot,name:state.campaign.character.name,class_name:profile().name,level:state.campaign.level,updated:new Date().toISOString()});localStorage.setItem('dreadmarch-character:'+activeSlot,exact);localStorage.setItem('dreadmarch-characters-v1',JSON.stringify(index));listSaves();if(!silent)notice('Character, inventory and world state saved.');return true;}catch(e){notice('Save failed: '+e.message+'; export a portable save to keep your progress.');return false;}}
 function restore(raw,slot){const preview=JSON.parse(raw);if(!preview.campaign){notice('Choose a campaign character save.');return false;}input(raw);if(api.load_game()){notice(output(api.output_len()));return false;}activeSlot=slot||newSlot();refresh();chosen=state.campaign.character.class_id;reveal();notice('Saved character and world restored.');return true;}
 function load(){try{const slot=playing?activeSlot:$('saved-characters').value;const raw=slot?localStorage.getItem('dreadmarch-character:'+slot):localStorage.getItem('dreadmarch-campaign-v1');if(!raw){notice('There is no saved campaign yet.');return;}if(restore(raw,slot)&&!slot)save(true);}catch(e){notice('Load failed: '+e.message);}}
 async function importSave(file){try{if(!file)return;const raw=await file.text();if(restore(raw,''))save(true);}catch(e){notice('Import failed: '+e.message);}$('import-file').value='';}

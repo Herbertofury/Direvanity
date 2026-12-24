@@ -7,6 +7,7 @@ const html=fs.readFileSync(process.argv[2]||'dist/Dreadmarch-campaign.html','utf
 const scripts=[...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map(m=>m[1]);
 const elements=new Map(), storage=new Map(), listeners=new Map();
 let now=1000, nextFrame, calls=0, identities=0;
+let denyStorageReads=false;
 const graphics=new Proxy({}, {get:(o,k)=>k in o?o[k]:k==='createRadialGradient'?()=>({addColorStop(){}}):()=>{calls++;},set:(o,k,v)=>(o[k]=v,true)});
 class Element {
   constructor(tag='div',attrs='') {
@@ -36,7 +37,7 @@ for(const m of html.matchAll(/<([a-z][\w-]*)([^>]*\sid="[^"]+"[^>]*)>/g))new Ele
 for(const [id,value] of Object.entries({body:'athletic','hair-style':'0'}))elements.get(id).value=value;
 const el=id=>{assert.ok(elements.has(id),'Missing element '+id);return elements.get(id);};
 const document={hidden:false,documentElement:{style:{setProperty(){}},dataset:{}},getElementById:el,createElement:tag=>new Element(tag),addEventListener:(type,fn)=>{const a=listeners.get(type)||[];a.push(fn);listeners.set(type,a);}};
-const context=vm.createContext({document,innerWidth:1440,innerHeight:900,devicePixelRatio:1,TextEncoder,TextDecoder,Uint8Array,WebAssembly,Blob,URL,Date,Math,crypto:{randomUUID:()=>`character-${++identities}`},atob:v=>Buffer.from(v,'base64').toString('binary'),performance:{now:()=>now},localStorage:{setItem:(k,v)=>storage.set(k,String(v)),getItem:k=>storage.get(k)??null},setTimeout:()=>1,clearTimeout(){},requestAnimationFrame:fn=>nextFrame=fn,console});
+const context=vm.createContext({document,innerWidth:1440,innerHeight:900,devicePixelRatio:1,TextEncoder,TextDecoder,Uint8Array,WebAssembly,Blob,URL,Date,Math,crypto:{randomUUID:()=>`character-${++identities}`},atob:v=>Buffer.from(v,'base64').toString('binary'),performance:{now:()=>now},localStorage:{setItem:(k,v)=>storage.set(k,String(v)),getItem:k=>{if(denyStorageReads)throw new Error('Storage denied');return storage.get(k)??null;}},setTimeout:()=>1,clearTimeout(){},requestAnimationFrame:fn=>nextFrame=fn,console});
 // Read-only observability added only to this test copy; no simulation mutation hook.
 scripts[1]=scripts[1].replace(/\}\)\(\);\s*$/,"globalThis.__rpgTest={state:()=>state,paused:()=>paused,playing:()=>playing,screen,save:()=>output(api.save_game())};})();");
 for(const script of scripts)vm.runInContext(script,context,{timeout:5000});
@@ -93,10 +94,60 @@ for(const [filename,check] of [
 }
 cases.push('real completed-campaign and expedition saves import exactly, advance the objective tracker and render canonical journals/maps');
 assert.ok(calls>100);cases.push('procedural portrait and region renderer execute');
-document.documentElement.dataset.engineReady='';document.documentElement.dataset.motion='full';
-const reloaded=vm.createContext({...context});for(const script of scripts)vm.runInContext(script,reloaded,{timeout:5000});
-for(let i=0;i<1000&&!document.documentElement.dataset.engineReady;i++)await new Promise(r=>setTimeout(r,5));
-assert.equal(document.documentElement.dataset.engineReady,'true');assert.equal(document.documentElement.dataset.motion,'reduced');assert.equal(el('motion-toggle').getAttribute('aria-pressed'),'true');cases.push('reduced motion preference survives full application reinitialization');
+async function reboot(){
+  document.documentElement.dataset.engineReady='';document.documentElement.dataset.motion='full';
+  el('creator').classList.remove('hidden');
+  const reloaded=vm.createContext({...context});for(const script of scripts)vm.runInContext(script,reloaded,{timeout:5000});
+  for(let i=0;i<1000&&!document.documentElement.dataset.engineReady;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(document.documentElement.dataset.engineReady,'true');
+  return reloaded;
+}
+await reboot();assert.equal(document.documentElement.dataset.motion,'reduced');assert.equal(el('motion-toggle').getAttribute('aria-pressed'),'true');cases.push('reduced motion preference survives full application reinitialization');
+
+const indexKey='dreadmarch-characters-v1',legacyKey='dreadmarch-campaign-v1';
+const originalIndex=storage.get(indexKey),entry=JSON.parse(originalIndex).find(e=>e.id===firstKey);
+const existingFirst=storage.get('dreadmarch-character:'+firstKey);
+assert.ok(entry);assert.ok(existingFirst);
+const malformedCases=[
+  ['invalid JSON','{broken',0],
+  ['non-list index','null',0],
+  ['mixed valid and invalid entries',JSON.stringify([entry,null]),1],
+  ['duplicate identities',JSON.stringify([entry,entry]),1],
+];
+for(const [label,invalid,usable] of malformedCases){
+  storage.set(indexKey,invalid);
+  const dataBefore=[...storage],boot=await reboot();
+  assert.match(el('creator-status').textContent,/Local save access needs attention/,label);
+  assert.equal(el('saved-characters').options.length,usable,label);
+  assert.equal(el('continue').disabled,usable===0,label);
+  if(usable){
+    el('saved-characters').value=firstKey;el('continue').click();
+    assert.equal(vm.runInContext('__rpgTest.save()',boot),existingFirst,label);
+  }else{
+    el('character-name').value='Storage Probe';el('begin').click();
+  }
+  assert.equal(vm.runInContext('__rpgTest.playing()',boot),true,label);
+  el('save').click();
+  assert.match(el('notice').textContent,/Save failed: .*export a portable save/,label);
+  assert.deepEqual([...storage],dataBefore,label+' must preserve every stored byte');
+}
+cases.push('invalid save indexes keep boot playable, retain usable slots, and never replace stored index or payloads');
+storage.set(indexKey,'{}');storage.set(legacyKey,existingFirst);
+const legacyBefore=[...storage],legacyBoot=await reboot();
+assert.equal(el('continue').disabled,false);el('continue').click();
+assert.equal(vm.runInContext('__rpgTest.save()',legacyBoot),existingFirst);
+assert.deepEqual([...storage],legacyBefore);
+cases.push('legacy save remains accessible with an invalid character index and is not rewritten');
+storage.delete(legacyKey);storage.set(indexKey,originalIndex);
+const deniedBefore=[...storage];denyStorageReads=true;
+const deniedBoot=await reboot();assert.match(el('creator-status').textContent,/Storage denied/);
+assert.equal(el('continue').disabled,true);
+el('character-name').value='Storage Probe';el('begin').click();
+assert.equal(vm.runInContext('__rpgTest.playing()',deniedBoot),true);
+assert.match(el('notice').textContent,/Save failed: .*export a portable save/);
+assert.deepEqual([...storage],deniedBefore);
+denyStorageReads=false;
+cases.push('denied local storage reads do not block engine boot or overwrite existing saves');
 
 const receipt={artifact:process.argv[2]||'dist/Dreadmarch-campaign.html',verified:cases,case_count:cases.length,performance:performanceProof,canvas_calls:calls,limitation:'DOM/Canvas structural mocks; real browser visual QA is separate.'};
 fs.mkdirSync('dist',{recursive:true});fs.writeFileSync('dist/rpg-controls-proof.json',JSON.stringify(receipt,null,2)+'\n');console.log(JSON.stringify(receipt,null,2));
