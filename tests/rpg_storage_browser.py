@@ -177,6 +177,163 @@ def main():
                 malformed("duplicate identities", json.dumps([entry, entry]), 1)
                 malformed("legacy continue with invalid index", "{}", 0, legacy=True)
                 malformed("synthetic denied reads", saved[INDEX], 0, denied=True)
+                # Create a second valid save through the actual engine, not by
+                # editing the seed JSON or reading a real user's character.
+                ctx, page = context()
+                try:
+                    start(page, "Fixture Newer")
+                    pause(page)
+                    newer_payload = export_character(page, "Fixture Newer")
+                    newer_raw = json.dumps(newer_payload)
+                finally:
+                    ctx.close()
+
+                def select_save(page, filename, content):
+                    page.locator("#import-file").set_input_files({
+                        "name": filename, "mimeType": "application/json",
+                        "buffer": content.encode("utf-8"),
+                    })
+
+                def delay_import(page, content):
+                    # Delay only the selected real File read in this disposable
+                    # browser. App code and engine bytes are never replaced.
+                    page.evaluate("""() => {
+                      const original = File.prototype.text;
+                      File.prototype.text = function(){
+                        if(this.name!=='slow.json') return original.call(this);
+                        return new Promise((resolve,reject)=>{
+                          original.call(this).then(raw=>{
+                            window.__finishFixtureImport = fail =>
+                              fail ? reject(new Error('synthetic late read failure')) : resolve(raw);
+                            document.getElementById('import-file').dataset.fixturePending='true';
+                          },reject);
+                        });
+                      };
+                    }""")
+                    select_save(page, "slow.json", content)
+                    expect(page.locator("#import-file")).to_have_attribute("data-fixture-pending", "true")
+
+                def finish_import(page, fail=False):
+                    page.evaluate("""async fail => {
+                      const finish=window.__finishFixtureImport;
+                      delete window.__finishFixtureImport;
+                      delete document.getElementById('import-file').dataset.fixturePending;
+                      finish(fail);
+                      await new Promise(requestAnimationFrame);
+                      await new Promise(requestAnimationFrame);
+                    }""", fail)
+
+                def unchanged_after_late_read(page, name, *, fail=False):
+                    pause(page)
+                    before = storage(page)
+                    notice_before = page.locator("#notice").inner_text()
+                    finish_import(page, fail)
+                    expect(page.locator("#hero-name")).to_have_text(name)
+                    expect(page.locator("#hud")).to_be_visible()
+                    assert storage(page) == before, "obsolete import changed saved roster or character bytes"
+                    assert page.locator("#notice").inner_text() == notice_before
+                    export_character(page, name)
+                    assert storage(page) == before
+
+                ctx, page = context()
+                try:
+                    delay_import(page, raw)
+                    select_save(page, "newer.json", newer_raw)
+                    expect(page.locator("#hero-name")).to_have_text("Fixture Newer")
+                    unchanged_after_late_read(page, "Fixture Newer")
+                    assert len(json.loads(storage(page)[INDEX])) == 1
+                    cases.append("newer import wins delayed older valid file without extra save")
+                finally:
+                    ctx.close()
+
+                ctx, page = context()
+                try:
+                    delay_import(page, raw)
+                    start(page, PROBE_NAME)
+                    unchanged_after_late_read(page, PROBE_NAME)
+                    assert len(json.loads(storage(page)[INDEX])) == 1
+                    cases.append("explicit new campaign wins delayed older valid import")
+                finally:
+                    ctx.close()
+
+                ctx, page = context()
+                try:
+                    page.evaluate("(values) => {for (const [k,v] of Object.entries(values)) localStorage.setItem(k,v)}", saved)
+                    page.reload()
+                    ready(page)
+                    delay_import(page, newer_raw)
+                    page.locator("#saved-characters").select_option(slot)
+                    page.locator("#continue").click()
+                    expect(page.locator("#hero-name")).to_have_text(SEED_NAME)
+                    unchanged_after_late_read(page, SEED_NAME)
+                    assert storage(page) == saved
+                    cases.append("explicit continue wins delayed older valid import")
+                finally:
+                    ctx.close()
+
+                ctx, page = context()
+                try:
+                    delay_import(page, raw)
+                    start(page, PROBE_NAME)
+                    unchanged_after_late_read(page, PROBE_NAME, fail=True)
+                    cases.append("obsolete rejected read cannot replace active campaign notice")
+                finally:
+                    ctx.close()
+
+                print(json.dumps({"completed_before_valid_retry": cases}), flush=True)
+                ctx, page = context()
+                try:
+                    page.locator("#import-file").set_input_files([])
+                    expect(page.locator("#creator")).to_be_visible()
+                    assert storage(page) == {}
+                    select_save(page, "invalid.json", "{bad")
+                    expect(page.locator("#notice")).to_contain_text("Import failed:")
+                    expect(page.locator("#creator")).to_be_visible()
+                    assert storage(page) == {}
+                    # A fresh valid selection is still usable after refusal.
+                    select_save(page, "valid.json", newer_raw)
+                    expect(page.locator("#hero-name")).to_have_text("Fixture Newer")
+                    # Diagnose the observed pause locator timeout without
+                    # weakening actual mounted control readiness or operation.
+                    hud = page.locator("#hud")
+                    pause_control = page.locator("#pause")
+                    expect(hud).to_be_attached()
+                    expect(hud).to_be_visible()
+                    expect(page.locator("#creator")).to_be_hidden()
+                    expect(pause_control).to_be_attached()
+                    expect(pause_control).to_be_visible()
+                    expect(pause_control).to_be_enabled()
+                    current = pause_control.text_content()
+                    assert current in ("Pause", "Resume")
+                    if current == "Pause":
+                        pause_control.click()
+                    expect(pause_control).to_have_text("Resume")
+                    export_character(page, "Fixture Newer")
+                    assert len(json.loads(storage(page)[INDEX])) == 1
+                    cases.append("cancel and latest malformed import preserve roster; valid retry works")
+                except Exception:
+                    # Bounded synthetic diagnostics, never the character save,
+                    # storage contents, screenshots or private browser data.
+                    try:
+                        diagnostic = page.locator("html").evaluate("""el=>{
+                          const info=id=>{
+                            const node=document.getElementById(id);
+                            return {present:!!node, visible:!!node&&node.getClientRects().length>0,
+                                    disabled:!!node&&Boolean(node.disabled)};
+                          };
+                          return {engineReady:el.dataset.engineReady==='true',
+                                  ready:document.readyState,
+                                  hud:info('hud'), creator:info('creator'), pause:info('pause'),
+                                  pauseText:(document.getElementById('pause')?.textContent||'').slice(0,24)};
+                        }""", timeout=1000)
+                        print(json.dumps({"valid_retry_failure_fixture": diagnostic}), flush=True)
+                    except Exception as error:
+                        print(json.dumps({"valid_retry_failure_fixture": "diagnostic unavailable",
+                                          "error_type": type(error).__name__}), flush=True)
+                    raise
+                finally:
+                    ctx.close()
+
                 assert not errors, errors
                 print(json.dumps({
                     "browser": browser.version,
