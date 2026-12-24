@@ -47,6 +47,13 @@ jobs:
           node tests/rpg_numeric_boundary.mjs
       - name: Character creator and campaign controls
         run: node tests/rpg_controls.mjs dist/Direvanity-campaign.html
+      - name: Verify mounted campaign save integrity in isolated Chromium
+        run: |
+          python3 -m venv "$RUNNER_TEMP/direvanity-browser"
+          browser_python="$RUNNER_TEMP/direvanity-browser/bin/python"
+          "$browser_python" -m pip install --disable-pip-version-check playwright==1.62.0
+          "$browser_python" -m playwright install --with-deps chromium
+          "$browser_python" tests/rpg_storage_browser.py dist/Direvanity-campaign.html
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: Direvanity-browser-playtest
